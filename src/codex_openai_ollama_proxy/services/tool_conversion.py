@@ -1,11 +1,18 @@
 from __future__ import annotations
 
 from collections import deque
+from dataclasses import dataclass
 import json
 from typing import Any
 from uuid import uuid4
 
 from codex_openai_ollama_proxy.schemas.openai import ChatMessage, ChatMessageToolCall
+
+
+@dataclass(slots=True)
+class PendingToolCall:
+    call_id: str
+    name: str
 
 
 def normalize_function_arguments(arguments: Any) -> str:
@@ -27,21 +34,17 @@ def parse_function_arguments(arguments: str) -> Any:
 
 
 def convert_chat_tool_call_to_ollama(tool_call: Any, *, index: int | None = None) -> dict[str, Any]:
-    function_payload = {
+    function_payload: dict[str, Any] = {
         "name": tool_call.function.name,
         "arguments": parse_function_arguments(tool_call.function.arguments),
     }
     if index is not None:
         function_payload["index"] = index
 
-    payload: dict[str, Any] = {
-        "type": "function",
-        "function": function_payload,
-    }
+    payload: dict[str, Any] = {"function": function_payload}
     if tool_call.id is not None:
         payload["id"] = tool_call.id
     return payload
-
 
 def convert_chat_tool_calls_to_ollama(tool_calls: list[Any] | None) -> list[dict[str, Any]] | None:
     if not tool_calls:
@@ -52,10 +55,22 @@ def convert_chat_tool_calls_to_ollama(tool_calls: list[Any] | None) -> list[dict
     ]
 
 
-def convert_chat_tools_to_responses(tools: list[Any] | None) -> list[Any]:
+def convert_chat_tools_to_responses(
+    tools: list[Any] | None,
+    *,
+    include_client_tool_types: bool = False,
+) -> list[Any]:
     converted_tools: list[Any] = []
+    supported_types = {"function"}
+    if include_client_tool_types:
+        supported_types.update({"local_tool", "remote_tool"})
     for tool in tools or []:
-        if not isinstance(tool, dict) or tool.get("type") != "function":
+        if not isinstance(tool, dict):
+            converted_tools.append(tool)
+            continue
+
+        tool_type = tool.get("type")
+        if tool_type not in supported_types:
             converted_tools.append(tool)
             continue
 
@@ -66,9 +81,9 @@ def convert_chat_tools_to_responses(tools: list[Any] | None) -> list[Any]:
             continue
 
         converted: dict[str, Any] = {"type": "function", "name": name}
-        description = (function_obj or {}).get("description") or tool.get("description")
-        parameters = (function_obj or {}).get("parameters") or tool.get("parameters")
-        strict = (function_obj or {}).get("strict") or tool.get("strict")
+        description = first_present(function_obj, tool, "description")
+        parameters = first_present(function_obj, tool, "parameters")
+        strict = first_present(function_obj, tool, "strict")
         if description is not None:
             converted["description"] = description
         if parameters is not None:
@@ -78,6 +93,12 @@ def convert_chat_tools_to_responses(tools: list[Any] | None) -> list[Any]:
         converted_tools.append(converted)
 
     return converted_tools
+
+
+def first_present(primary: dict[str, Any] | None, fallback: dict[str, Any], key: str) -> Any:
+    if primary is not None and key in primary:
+        return primary[key]
+    return fallback.get(key)
 
 
 def convert_tool_choice(tool_choice: Any) -> Any:
@@ -93,14 +114,14 @@ def convert_tool_choice(tool_choice: Any) -> Any:
 
 def assistant_tool_calls_to_input(
     tool_calls: list[ChatMessageToolCall] | None,
-    pending_ids: deque[str],
+    pending_calls: deque[PendingToolCall],
 ) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
     for tool_call in tool_calls or []:
         if tool_call.call_type and tool_call.call_type.lower() != "function":
             continue
         call_id = tool_call.id or f"call_{uuid4()}"
-        pending_ids.append(call_id)
+        pending_calls.append(PendingToolCall(call_id=call_id, name=tool_call.function.name))
         items.append(
             {
                 "type": "function_call",
@@ -113,12 +134,52 @@ def assistant_tool_calls_to_input(
     return items
 
 
+def _pop_pending_by_call_id(
+    pending_calls: deque[PendingToolCall], call_id: str
+) -> PendingToolCall | None:
+    for pending_call in pending_calls:
+        if pending_call.call_id == call_id:
+            pending_calls.remove(pending_call)
+            return pending_call
+    return None
+
+
+def _pop_pending_by_tool_name(
+    pending_calls: deque[PendingToolCall], tool_name: str
+) -> PendingToolCall | None:
+    for pending_call in pending_calls:
+        if pending_call.name == tool_name:
+            pending_calls.remove(pending_call)
+            return pending_call
+    return None
+
+
 def tool_message_to_output(
     message: ChatMessage,
-    pending_ids: deque[str],
+    pending_calls: deque[PendingToolCall],
     output: str,
 ) -> dict[str, Any]:
-    call_id = message.tool_call_id or (pending_ids.popleft() if pending_ids else None)
+    pending_call: PendingToolCall | None = None
+    tool_name = message.tool_name
+
+    if message.tool_call_id is not None:
+        pending_call = _pop_pending_by_call_id(pending_calls, message.tool_call_id)
+    elif tool_name is not None:
+        pending_call = _pop_pending_by_tool_name(pending_calls, tool_name)
+    elif pending_calls:
+        pending_call = pending_calls.popleft()
+
+    call_id = (
+        message.tool_call_id
+        or (pending_call.call_id if pending_call is not None else None)
+    )
     if call_id is None:
         call_id = f"call_{uuid4()}"
-    return {"type": "function_call_output", "call_id": call_id, "output": output}
+
+    if tool_name is None and pending_call is not None:
+        tool_name = pending_call.name
+
+    payload = {"type": "function_call_output", "call_id": call_id, "output": output}
+    if tool_name is not None:
+        payload["name"] = tool_name
+    return payload

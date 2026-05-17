@@ -25,6 +25,10 @@ class ChatMessageToolCall(BaseModel):
 class ChatMessage(BaseModel):
     role: str
     content: Any = None
+    images: list[str] | None = None
+    thinking: str | None = None
+    reasoning: str | None = None
+    tool_name: str | None = None
     tool_call_id: str | None = None
     tool_calls: list[ChatMessageToolCall] | None = None
 
@@ -38,6 +42,10 @@ class ChatCompletionsRequest(BaseModel):
     stream: bool | None = None
     tools: list[Any] | None = None
     tool_choice: Any | None = None
+    response_format: Any | None = Field(
+        default=None,
+        validation_alias=AliasChoices("response_format", "responseFormat"),
+    )
     reasoning: Any | None = None
     reasoning_effort: str | None = Field(
         default=None,
@@ -63,6 +71,7 @@ class ChatToolCall(BaseModel):
 class ChatResponseMessage(BaseModel):
     role: str
     content: str
+    reasoning: str | None = None
     tool_calls: list[ChatToolCall] | None = None
 
 
@@ -77,5 +86,6 @@ class ChatCompletionsResponse(BaseModel):
     object: str
     created: int
     model: str
+    system_fingerprint: str | None = None
     choices: list[Choice]
     usage: Usage | None = None
