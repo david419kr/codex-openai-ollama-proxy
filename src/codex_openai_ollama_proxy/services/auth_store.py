@@ -35,7 +35,8 @@ class AuthStore:
         codex_client_id: str,
     ) -> AuthData:
         async with self._lock:
-            current = await self._load_locked()
+            # Codex may refresh auth.json outside this proxy while our cached token is stale.
+            current = await self._reload_locked()
             tokens = current.tokens
             if tokens is None:
                 raise AuthenticationRefreshError("No token auth configured in auth.json")
@@ -89,8 +90,15 @@ class AuthStore:
 
     async def _load_locked(self) -> AuthData:
         if self._cached is None:
-            self._cached = await asyncio.to_thread(self._read_from_disk)
+            self._cached = await self._read_locked()
         return self._cached
+
+    async def _reload_locked(self) -> AuthData:
+        self._cached = await self._read_locked()
+        return self._cached
+
+    async def _read_locked(self) -> AuthData:
+        return await asyncio.to_thread(self._read_from_disk)
 
     def _read_from_disk(self) -> AuthData:
         try:
