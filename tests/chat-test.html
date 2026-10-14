@@ -652,7 +652,15 @@
     function setReasoningOptions() {
       const route = selectedRoute();
       const previousValue = els.reasoningSelect.value;
-      const options = route === "openai"
+      const vertex = route === "openai" && /^(gemini-|google\/gemini-|vertex\/)/.test(selectedModel());
+      const options = vertex
+        ? [
+            { value: "", label: "Model Default" },
+            { value: "low", label: "low" },
+            { value: "medium", label: "medium" },
+            { value: "high", label: "high" }
+          ]
+        : route === "openai"
         ? [
             { value: "", label: "Model Default" },
             { value: "none", label: "none" },
@@ -788,6 +796,7 @@
           els.modelSelect.appendChild(option);
         }
 
+        setReasoningOptions();
         refreshHeaderChips();
         setStatus(`Loaded ${models.length} models`);
         setInfo(`Loaded from ${endpoint}`);
@@ -1043,7 +1052,10 @@
       updateHints();
       loadModels();
     });
-    els.modelSelect.addEventListener("change", refreshHeaderChips);
+    els.modelSelect.addEventListener("change", () => {
+      setReasoningOptions();
+      refreshHeaderChips();
+    });
     els.streamToggle.addEventListener("change", refreshHeaderChips);
     els.loadModelsBtn.addEventListener("click", loadModels);
     els.resetBtn.addEventListener("click", resetConversation);

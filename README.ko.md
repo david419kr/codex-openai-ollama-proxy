@@ -1,6 +1,6 @@
 # Codex OpenAI/Ollama Proxy
 
-FastAPI 기반 프록시로, Codex/ChatGPT 기반 인증을 사용하면서 OpenAI 호환 및 Ollama 호환 엔드포인트를 제공합니다.
+FastAPI 기반 프록시로, Codex/ChatGPT 기반 인증을 사용하면서 OpenAI 호환 및 Ollama 호환 엔드포인트를 제공합니다. Vertex AI Gemini도 공식 OpenAI 호환 API를 통해 연결할 수 있습니다.
 
 이 저장소는 실제로 동작합니다. 목업이나 placeholder 프로젝트가 아닙니다.  
 tool 사용을 지원하며, 실제 에이전트 코딩 워크플로우에 실사용할 수 있는 수준입니다. [Cline](https://cline.bot/)에서 "OpenAI Compatible" 및 "Ollama" API Provider 설정 모두에서 간단한 동작 확인을 마쳤습니다.  
@@ -8,7 +8,27 @@ tool 사용을 지원하며, 실제 에이전트 코딩 워크플로우에 실�
 물론, 일반적인 비에이전트 용도의 chat/completions API로도 문제없이 사용할 수 있습니다.  
 Windows와 Apple Silicon Mac에서 테스트되었습니다.
 
-**필수 전제: 이 프록시를 실행하기 전에, 해당 기기에 Codex가 먼저 설치되어 있고 로그인까지 완료되어 있어야 하며, 유효한 `auth.json` 파일이 이미 존재해야 합니다. 기본 경로는 `~/.codex/auth.json`입니다. 이 파일이 없으면 프록시가 Codex backend에 인증할 수 없습니다.**
+**Codex 모델의 필수 전제: 해당 기기에 Codex가 설치되어 있고 로그인까지 완료되어 있어야 하며, 유효한 `auth.json` 파일이 필요합니다. 기본 경로는 `~/.codex/auth.json`입니다. Vertex 모델은 별도의 Google ADC 인증을 사용합니다.**
+
+## Vertex AI → OpenAI 호환
+
+`.env`에 다음을 설정하고 의존성을 설치한 뒤 프록시를 실행합니다.
+
+```env
+GOOGLE_GENAI_USE_VERTEXAI=true
+GOOGLE_CLOUD_PROJECT=your-project-id
+GOOGLE_CLOUD_LOCATION=global
+# 선택: /v1/models에 표시할 모델 목록
+VERTEX_MODELS=gemini-4-argon,gemini-3.1-pro-preview,gemini-3.8-flash
+```
+
+인증은 기존 Google Application Default Credentials(ADC) 또는 `GOOGLE_APPLICATION_CREDENTIALS`를 사용합니다. ADC가 없다면 `gcloud auth application-default login`을 실행합니다. 액세스 토큰은 자동 갱신됩니다.
+
+클라이언트에서 **OpenAI Compatible / Chat Completions**를 선택하고 Base URL을 `http://localhost:11434/v1`(`PORT`에 맞춤), API key를 기존 `API_KEY`로 설정합니다. 모델은 `gemini-4-argon`, `gemini-3.1-pro-preview`, `gemini-3.8-flash`를 사용할 수 있으며 `google/` 접두사도 지원합니다. GPT 요청은 Codex로, Gemini 및 `vertex/<upstream-model-id>` 요청은 Vertex로 전달됩니다. 모델 접근 권한은 Google Cloud 프로젝트에 따라 달라집니다.
+
+Google 공식 OpenAI 호환 API를 통해 스트리밍, 도구 호출, 이미지 입력, `reasoning_effort`를 지원합니다. OpenCode에서는 모델의 `variants`에 `low` / `medium` / `high`를 등록하면 **Ctrl+T**로 추론 강도를 선택할 수 있습니다. 프록시는 Gemini 추론 서명을 보존하며, 클라이언트도 대화 이력의 `extra_content`를 유지해야 합니다. `/v1/responses`와 Ollama 경로는 기존 Codex용입니다.
+
+공식 문서: [OpenAI 호환 API](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/start/openai), [추론 서명](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/thought-signatures).
 
 ## 실행
 

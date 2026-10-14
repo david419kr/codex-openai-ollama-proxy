@@ -2,7 +2,7 @@
 
 # Codex OpenAI/Ollama Proxy
 
-FastAPI-based proxy that exposes OpenAI-compatible and Ollama-compatible endpoints while using Codex/ChatGPT-backed authentication.
+FastAPI-based proxy that exposes OpenAI-compatible and Ollama-compatible endpoints while using Codex/ChatGPT-backed authentication. Vertex AI Gemini is also supported through Google's official OpenAI-compatible API.
 
 This repository is actually working. It is not a mockup or placeholder project.  
 It supports tool use and is practical for real agentic coding workflows, with both "OpenAI Compatible" and "Ollama" API Provider configuration briefly tested to work on [Cline](https://cline.bot/).  
@@ -10,7 +10,27 @@ Other coding agents have not been tested here, but clients that support standard
 Of course, it also works fine as a normal chat/completions API for general non-agent use.  
 It has been tested on Windows and Apple Silicon Mac.
 
-**Prerequisite: Codex must already be installed and logged in on the machine, and a valid `auth.json` must already exist before you run this proxy. The default expected location is `~/.codex/auth.json`. Without that file, this proxy cannot authenticate to the Codex backend.**
+**Codex prerequisite: Codex must be installed and logged in, with a valid `~/.codex/auth.json`. Vertex models use separate Google Application Default Credentials (ADC).**
+
+## Vertex AI → OpenAI compatibility
+
+Add the following to `.env`, install dependencies, and start the proxy:
+
+```env
+GOOGLE_GENAI_USE_VERTEXAI=true
+GOOGLE_CLOUD_PROJECT=your-project-id
+GOOGLE_CLOUD_LOCATION=global
+# Optional: models advertised by /v1/models
+VERTEX_MODELS=gemini-4-argon,gemini-3.1-pro-preview,gemini-3.8-flash
+```
+
+Authentication uses existing Google Application Default Credentials (ADC) or `GOOGLE_APPLICATION_CREDENTIALS`. If needed, run `gcloud auth application-default login`. Access tokens refresh automatically.
+
+Use an **OpenAI Compatible / Chat Completions** provider with base URL `http://localhost:11434/v1` (adjust to `PORT`) and the existing `API_KEY`. Select `gemini-4-argon`, `gemini-3.1-pro-preview`, or `gemini-3.8-flash`; `google/` aliases also work. GPT requests use Codex, while Gemini and `vertex/<upstream-model-id>` requests use Vertex. Model access depends on your Google Cloud project.
+
+Google's official OpenAI-compatible API handles streaming, tool calls, image input, and `reasoning_effort`. OpenCode can expose `low` / `medium` / `high` as model variants, selectable with **Ctrl+T**. The proxy preserves Gemini thought signatures; clients must retain `extra_content` in conversation history. `/v1/responses` and Ollama routes remain Codex-only.
+
+Official references: [OpenAI compatibility](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/start/openai), [thought signatures](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/thought-signatures).
 
 ## Run
 

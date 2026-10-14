@@ -87,6 +87,10 @@ class Settings:
     codex_client_id: str = OPENAI_CODEX_CLIENT_ID
     service_name: str = "codex-openai-ollama-proxy"
     service_version: str = "0.1.0"
+    vertex_enabled: bool = False
+    vertex_project: str | None = None
+    vertex_location: str = "global"
+    vertex_models: tuple[str, ...] = ("gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-pro")
     public_paths: frozenset[str] = field(
         default_factory=lambda: frozenset(
             {"/health", "/api/tags", "/chat-test", "/chat-test.html"}
@@ -144,4 +148,12 @@ class Settings:
             backend_models_url=backend_models_url,
             backend_models_client_version=backend_models_client_version,
             oauth_token_url=oauth_token_url,
+            vertex_enabled=normalize_bool(os.getenv("GOOGLE_GENAI_USE_VERTEXAI")),
+            vertex_project=normalize_optional(os.getenv("GOOGLE_CLOUD_PROJECT")),
+            vertex_location=normalize_optional(os.getenv("GOOGLE_CLOUD_LOCATION")) or "global",
+            vertex_models=tuple(
+                model.strip() for model in os.getenv(
+                    "VERTEX_MODELS", "gemini-3.8-flash,gemini-2.5-flash,gemini-2.5-pro"
+                ).split(",") if model.strip()
+            ),
         )

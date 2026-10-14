@@ -17,6 +17,7 @@ from .services.auth_store import AuthStore
 from .services.backend_client import BackendClient
 from .services.model_catalog import ModelCatalogService
 from .services.proxy_service import ProxyService
+from .services.vertex_client import VertexClient
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -26,6 +27,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     backend_client = BackendClient(resolved_settings, auth_store)
     model_catalog = ModelCatalogService(resolved_settings, backend_client)
     proxy_service = ProxyService(resolved_settings, backend_client, model_catalog)
+    vertex_client = VertexClient(resolved_settings)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -39,6 +41,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             yield
         finally:
             await backend_client.aclose()
+            await vertex_client.aclose()
 
     app = FastAPI(
         title="codex-openai-ollama-proxy",
@@ -50,6 +53,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.backend_client = backend_client
     app.state.model_catalog = model_catalog
     app.state.proxy_service = proxy_service
+    app.state.vertex_client = vertex_client
 
     app.add_middleware(
         CORSMiddleware,

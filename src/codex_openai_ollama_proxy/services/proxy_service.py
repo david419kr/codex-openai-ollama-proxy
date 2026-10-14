@@ -41,6 +41,7 @@ from codex_openai_ollama_proxy.services.model_resolution import (
     resolve_temperature,
 )
 from codex_openai_ollama_proxy.services.stream_state import StreamState
+from codex_openai_ollama_proxy.services.vertex_client import is_vertex_model
 from codex_openai_ollama_proxy.services.tool_conversion import (
     convert_chat_tools_to_responses,
     convert_tool_choice,
@@ -149,6 +150,8 @@ class ProxyService:
     async def convert_chat_to_responses(
         self, chat_req: ChatCompletionsRequest
     ) -> ResponsesApiRequest:
+        if is_vertex_model(chat_req.model):
+            raise ValueError("Use /v1/chat/completions for Vertex AI models; Ollama routes are Codex-only.")
         base_models = await self._model_catalog.get_base_models_for_request(chat_req.model)
         backend_model, reasoning = resolve_model_and_reasoning(
             chat_req.model,

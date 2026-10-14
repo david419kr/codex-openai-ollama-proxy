@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import json
+
+import httpx
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
@@ -13,6 +16,7 @@ from codex_openai_ollama_proxy.core.errors import openai_error_response
 from codex_openai_ollama_proxy.schemas.openai import ChatCompletionsRequest
 from codex_openai_ollama_proxy.services.proxy_service import ProxyService
 from codex_openai_ollama_proxy.services.streaming_formatter import build_openai_error_sse
+from codex_openai_ollama_proxy.services.vertex_client import is_vertex_model
 
 router = APIRouter(tags=["openai"])
 
@@ -63,6 +67,16 @@ async def chat_completions(
         raw_request.url.path,
         request.model_dump(by_alias=True, exclude_none=True),
     )
+
+    if is_vertex_model(request.model):
+        try:
+            backend_response = await raw_request.app.state.vertex_client.open_chat(
+                await raw_request.json()
+            )
+        except Exception as exc:
+            finish_debug_request(debug_tokens)
+            return openai_error_response(exc)
+        return await _passthrough_response(raw_request, backend_response, debug_tokens)
 
     if request.stream:
         async def stream_with_error_fallback():
@@ -131,6 +145,14 @@ async def responses_passthrough(
     debug_tokens = start_debug_request(raw_request.url.path, request_body)
 
     try:
+        try:
+            payload = json.loads(request_body)
+        except (ValueError, UnicodeDecodeError):
+            payload = None
+        if isinstance(payload, dict) and is_vertex_model(str(payload.get("model", ""))):
+            raise ValueError(
+                "Vertex AI supports /v1/chat/completions here; /v1/responses is Codex-only."
+            )
         backend_response = await proxy_service.open_responses_passthrough(
             request_body,
             incoming_headers=raw_request.headers,
@@ -146,6 +168,14 @@ async def responses_passthrough(
         finish_debug_request(debug_tokens)
         return error_response
 
+    return await _passthrough_response(raw_request, backend_response, debug_tokens)
+
+
+async def _passthrough_response(
+    raw_request: Request,
+    backend_response: httpx.Response,
+    debug_tokens: tuple[str, str],
+) -> Response:
     media_type, response_headers = _split_passthrough_response_headers(
         dict(backend_response.headers)
     )
@@ -155,7 +185,7 @@ async def responses_passthrough(
         async def stream_passthrough():
             emitted_chunks: list[bytes] = []
             try:
-                async for chunk in backend_response.aiter_raw():
+                async for chunk in backend_response.aiter_bytes():
                     if await raw_request.is_disconnected():
                         break
                     emitted_chunks.append(chunk)
