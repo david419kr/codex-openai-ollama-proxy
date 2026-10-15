@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import gzip
+import copy
 import json
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
@@ -173,3 +174,62 @@ def test_vertex_bad_configuration_never_routes_to_codex(tmp_path, enabled, proje
             "model": "gemini-3.8-flash", "messages": [],
         })
     assert response.status_code == 400
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_vertex_restores_signatures_dropped_by_client(app, stream):
+    reply = {"choices": [{"message": {"content": None, "tool_calls": [TOOL]}}]}
+    chunks = 'data: ' + json.dumps({"choices": [{"delta": {"tool_calls": [TOOL]}, "finish_reason": "tool_calls"}]}) + '\n\ndata: [DONE]\n\n'
+    upstream = httpx.Response(200, text=chunks, headers={"Content-Type": "text/event-stream"}) if stream else httpx.Response(200, json=reply)
+    stripped = copy.deepcopy(MESSAGES)
+    stripped[1]["tool_calls"][0].pop("extra_content")
+    stripped[1]["tool_calls"][0]["function"]["arguments"] = '{ "city" : "Tokyo" }'
+    with respx.mock as mock:
+        route = mock.post(app.state.vertex_client.chat_url).mock(side_effect=[upstream, httpx.Response(200, json={"choices": []})])
+        with TestClient(app) as client:
+            first = client.post("/v1/chat/completions", headers=AUTH, json={
+                "model": "gemini-3.8-flash", "messages": MESSAGES[:1], "stream": stream,
+            })
+            assert first.status_code == 200
+            assert (first.text == chunks) if stream else (first.json() == reply)
+            second = client.post("/v1/chat/completions", headers=AUTH, json={
+                "model": "google/gemini-3.8-flash", "messages": stripped,
+            })
+            assert second.status_code == 200
+    sent = json.loads(route.calls.last.request.content)
+    assert sent["messages"][1]["tool_calls"][0]["extra_content"] == TOOL["extra_content"]
+    assert "extra_content" not in stripped[1]["tool_calls"][0]
+
+
+def test_vertex_read_timeout_keeps_delivered_tool_signature(app):
+    class InterruptedStream(httpx.AsyncByteStream):
+        closed = False
+
+        async def __aiter__(self):
+            yield ('data: ' + json.dumps({"choices": [{"delta": {"tool_calls": [TOOL]}}]}) + '\n\n').encode()
+            raise httpx.ReadTimeout("upstream stalled after a signed tool call")
+
+        async def aclose(self):
+            self.closed = True
+
+    stream = InterruptedStream()
+    unsigned = copy.deepcopy(MESSAGES)
+    unsigned[1]["tool_calls"][0].pop("extra_content")
+    with respx.mock as mock:
+        route = mock.post(app.state.vertex_client.chat_url).mock(side_effect=[
+            httpx.Response(200, headers={"Content-Type": "text/event-stream"}, stream=stream),
+            httpx.Response(200, json={"choices": []}),
+        ])
+        with TestClient(app) as client:
+            first = client.post("/v1/chat/completions", headers=AUTH, json={
+                "model": "gemini-3.8-flash", "messages": MESSAGES[:1], "stream": True,
+            })
+            assert "opaque-signature" in first.text
+            assert '"code": "upstream_read_timeout"' in first.text
+            assert stream.closed
+            second = client.post("/v1/chat/completions", headers=AUTH, json={
+                "model": "gemini-3.8-flash", "messages": unsigned,
+            })
+            assert second.status_code == 200
+    sent = json.loads(route.calls.last.request.content)
+    assert sent["messages"][1]["tool_calls"][0]["extra_content"] == TOOL["extra_content"]

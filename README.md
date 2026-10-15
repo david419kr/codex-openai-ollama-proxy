@@ -28,7 +28,11 @@ Authentication uses existing Google Application Default Credentials (ADC) or `GO
 
 Use an **OpenAI Compatible / Chat Completions** provider with base URL `http://localhost:11434/v1` (adjust to `PORT`) and the existing `API_KEY`. Select `gemini-4-argon`, `gemini-3.1-pro-preview`, or `gemini-3.8-flash`; `google/` aliases also work. GPT requests use Codex, while Gemini and `vertex/<upstream-model-id>` requests use Vertex. Model access depends on your Google Cloud project.
 
-Google's official OpenAI-compatible API handles streaming, tool calls, image input, and `reasoning_effort`. OpenCode can expose `low` / `medium` / `high` as model variants, selectable with **Ctrl+T**. The proxy preserves Gemini thought signatures; clients must retain `extra_content` in conversation history. `/v1/responses` and Ollama routes remain Codex-only.
+Google's official OpenAI-compatible API handles streaming, tool calls, image input, and `reasoning_effort`. OpenCode can expose `low` / `medium` / `high` as model variants, selectable with **Ctrl+T**. The proxy restores original Gemini tool-call thought signatures when clients discard `extra_content`. `/v1/responses` and Ollama routes remain Codex-only.
+
+Tool signatures are cached locally in `logs/vertex-signatures.sqlite3` for up to 7 days / 4,096 calls, including across proxy restarts. Only signatures and hashed model/call/function/argument identities are stored. Existing client signatures are preserved. If a conversation already lost a signature before this proxy captured it, start a new conversation; unknown signatures are never fabricated or replaced with validation-bypass values.
+
+Complete tool calls and their signatures are saved before being relayed, without waiting for the stream to finish. If Vertex stalls or disconnects afterward, the proxy returns an SSE error and retains those signatures for the next request. Calls interrupted before their complete arguments and signature arrive cannot be recovered.
 
 Official references: [OpenAI compatibility](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/start/openai), [thought signatures](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/thought-signatures).
 

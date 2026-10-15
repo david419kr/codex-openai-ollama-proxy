@@ -9,6 +9,7 @@ from google.auth.transport.requests import Request as GoogleAuthRequest
 
 from codex_openai_ollama_proxy.core.config import Settings
 from codex_openai_ollama_proxy.core.errors import AuthenticationRefreshError
+from codex_openai_ollama_proxy.services.vertex_signatures import VertexSignatureCapture, VertexSignatureStore
 
 
 def is_vertex_model(model: str) -> bool:
@@ -23,6 +24,7 @@ class VertexClient:
         self._credentials = None
         self._auth_lock = asyncio.Lock()
         self._client = httpx.AsyncClient(timeout=httpx.Timeout(300.0))
+        self._signatures = VertexSignatureStore(settings.project_root / "logs" / "vertex-signatures.sqlite3")
 
     @property
     def chat_url(self) -> str:
@@ -75,6 +77,7 @@ class VertexClient:
 
     async def open_chat(self, payload: dict[str, Any]) -> httpx.Response:
         payload = self.prepare_payload(payload)
+        payload = await asyncio.to_thread(self._signatures.restore, self._signature_scope(payload["model"]), payload)
         token = await self._access_token()
         response = await self._send(payload, token)
         if response.status_code == 401:
@@ -82,6 +85,13 @@ class VertexClient:
             token = await self._access_token(force=True)
             response = await self._send(payload, token)
         return response
+
+    def _signature_scope(self, model: str) -> str:
+        return f"{self._settings.vertex_project}/{self._settings.vertex_location}/{model}"
+
+    def signature_capture(self, model: str) -> VertexSignatureCapture:
+        model = self.prepare_payload({"model": model})["model"]
+        return VertexSignatureCapture(self._signatures, self._signature_scope(model))
 
     async def _send(self, payload: dict[str, Any], token: str) -> httpx.Response:
         request = self._client.build_request(

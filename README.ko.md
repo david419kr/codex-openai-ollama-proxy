@@ -26,7 +26,11 @@ VERTEX_MODELS=gemini-4-argon,gemini-3.1-pro-preview,gemini-3.8-flash
 
 클라이언트에서 **OpenAI Compatible / Chat Completions**를 선택하고 Base URL을 `http://localhost:11434/v1`(`PORT`에 맞춤), API key를 기존 `API_KEY`로 설정합니다. 모델은 `gemini-4-argon`, `gemini-3.1-pro-preview`, `gemini-3.8-flash`를 사용할 수 있으며 `google/` 접두사도 지원합니다. GPT 요청은 Codex로, Gemini 및 `vertex/<upstream-model-id>` 요청은 Vertex로 전달됩니다. 모델 접근 권한은 Google Cloud 프로젝트에 따라 달라집니다.
 
-Google 공식 OpenAI 호환 API를 통해 스트리밍, 도구 호출, 이미지 입력, `reasoning_effort`를 지원합니다. OpenCode에서는 모델의 `variants`에 `low` / `medium` / `high`를 등록하면 **Ctrl+T**로 추론 강도를 선택할 수 있습니다. 프록시는 Gemini 추론 서명을 보존하며, 클라이언트도 대화 이력의 `extra_content`를 유지해야 합니다. `/v1/responses`와 Ollama 경로는 기존 Codex용입니다.
+Google 공식 OpenAI 호환 API를 통해 스트리밍, 도구 호출, 이미지 입력, `reasoning_effort`를 지원합니다. OpenCode에서는 모델의 `variants`에 `low` / `medium` / `high`를 등록하면 **Ctrl+T**로 추론 강도를 선택할 수 있습니다. 클라이언트가 `extra_content`를 누락하면 프록시가 Gemini 도구 호출의 원래 추론 서명을 복원합니다. `/v1/responses`와 Ollama 경로는 기존 Codex용입니다.
+
+서명은 `logs/vertex-signatures.sqlite3`에 최대 7일 / 4,096개 호출까지 보관하며 프록시 재시작 후에도 유지됩니다. 서명과 모델·호출 ID·함수·인자의 해시만 저장하고, 클라이언트가 보낸 기존 서명은 그대로 둡니다. 프록시가 원래 서명을 보관하기 전에 이미 누락된 대화는 새로 시작해야 합니다. 알 수 없는 서명을 만들거나 검증 우회값으로 대체하지 않습니다.
+
+완성된 도구 호출과 서명은 스트림 종료를 기다리지 않고 클라이언트에 전달하기 전에 저장합니다. 이후 Vertex 연결이 타임아웃되거나 끊겨도 SSE 오류를 반환하고, 받은 서명은 후속 요청에서 복원합니다. 인자와 서명을 완전히 받기 전에 끊긴 호출은 복원할 수 없습니다.
 
 공식 문서: [OpenAI 호환 API](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/start/openai), [추론 서명](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/thought-signatures).
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 
 import httpx
 from fastapi import APIRouter, Depends, Request
@@ -17,8 +18,10 @@ from codex_openai_ollama_proxy.schemas.openai import ChatCompletionsRequest
 from codex_openai_ollama_proxy.services.proxy_service import ProxyService
 from codex_openai_ollama_proxy.services.streaming_formatter import build_openai_error_sse
 from codex_openai_ollama_proxy.services.vertex_client import is_vertex_model
+from codex_openai_ollama_proxy.services.vertex_signatures import VertexSignatureCapture
 
 router = APIRouter(tags=["openai"])
+LOGGER = logging.getLogger(__name__)
 
 PASSTHROUGH_RESPONSE_EXCLUDED_HEADERS = {
     "connection",
@@ -76,7 +79,8 @@ async def chat_completions(
         except Exception as exc:
             finish_debug_request(debug_tokens)
             return openai_error_response(exc)
-        return await _passthrough_response(raw_request, backend_response, debug_tokens)
+        capture = raw_request.app.state.vertex_client.signature_capture(request.model)
+        return await _passthrough_response(raw_request, backend_response, debug_tokens, capture)
 
     if request.stream:
         async def stream_with_error_fallback():
@@ -175,6 +179,7 @@ async def _passthrough_response(
     raw_request: Request,
     backend_response: httpx.Response,
     debug_tokens: tuple[str, str],
+    signature_capture: VertexSignatureCapture | None = None,
 ) -> Response:
     media_type, response_headers = _split_passthrough_response_headers(
         dict(backend_response.headers)
@@ -189,7 +194,25 @@ async def _passthrough_response(
                     if await raw_request.is_disconnected():
                         break
                     emitted_chunks.append(chunk)
+                    if signature_capture is not None:
+                        await signature_capture.feed(chunk)
                     yield chunk
+            except httpx.HTTPError as exc:
+                if signature_capture is None:
+                    raise
+                code = "upstream_read_timeout" if isinstance(exc, httpx.ReadTimeout) else "upstream_stream_error"
+                LOGGER.warning("Vertex stream interrupted: %s", type(exc).__name__)
+                log_debug_event("backend_stream_error", error_type=type(exc).__name__)
+                error = {
+                    "error": {
+                        "message": "Vertex AI stream interrupted. Complete tool signatures received so far were saved; retry the request.",
+                        "type": code,
+                        "code": code,
+                    }
+                }
+                chunk = ("data: " + json.dumps(error) + "\n\ndata: [DONE]\n\n").encode()
+                emitted_chunks.append(chunk)
+                yield chunk
             finally:
                 body = b"".join(emitted_chunks)
                 log_debug_event(
@@ -216,6 +239,8 @@ async def _passthrough_response(
     body = b""
     try:
         body = await backend_response.aread()
+        if signature_capture is not None and backend_response.is_success:
+            await signature_capture.capture_json(body)
     finally:
         await backend_response.aclose()
 
