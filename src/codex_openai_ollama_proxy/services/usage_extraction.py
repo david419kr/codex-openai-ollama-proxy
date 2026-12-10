@@ -44,11 +44,33 @@ def usage_from_object(obj: dict[str, Any]) -> Usage | None:
     completion_tokens = max(completion if completion is not None else (total - prompt if total is not None and prompt is not None else 0), 0)
     total_tokens = max(total if total is not None else prompt_tokens + completion_tokens, 0)
 
-    return Usage(
+    # Preserve details and extensions instead of reducing usage to three totals.
+    # Responses names become Chat Completions names; do not subtract cached or
+    # reasoning tokens, since they are already included in the upstream totals.
+    normalized = dict(obj)
+    for alias in (
+        "input_tokens", "input_text_tokens", "prompt_token_count",
+        "output_tokens", "output_text_tokens", "completion_token_count",
+        "total_token_count",
+    ):
+        normalized.pop(alias, None)
+    for source, target in (
+        ("input_tokens_details", "prompt_tokens_details"),
+        ("output_tokens_details", "completion_tokens_details"),
+    ):
+        if source not in normalized:
+            continue
+        details = normalized.pop(source)
+        if target not in normalized or normalized[target] is None:
+            normalized[target] = details
+        elif isinstance(details, dict) and isinstance(normalized[target], dict):
+            normalized[target] = {**details, **normalized[target]}
+    normalized.update(
         prompt_tokens=prompt_tokens,
         completion_tokens=completion_tokens,
         total_tokens=total_tokens,
     )
+    return Usage.model_validate(normalized)
 
 
 def find_usage_in_value(value: Any, depth: int) -> Usage | None:

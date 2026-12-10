@@ -285,6 +285,8 @@ uv run --extra dev pytest
 
 ## Notes
 
+- ChatGPT-backed chat completions and Ollama requests retry empty responses and transient backend failures up to twice, waiting about 1 and 2 seconds with jitter. Streaming retries stop once text or a tool call has been emitted. Backend failure/incomplete events and streams missing `response.completed` are treated as errors. OpenAI streaming errors use a top-level SSE `error` object without a successful finish chunk or `[DONE]`; Ollama uses an NDJSON `error` without `done: true`.
+- ChatGPT-backed Chat Completions preserve upstream usage details in both JSON and streaming responses. Responses `input_tokens_details` / `output_tokens_details` map to `prompt_tokens_details` / `completion_tokens_details`, including cache read/write, reasoning, audio, prediction, nested and future fields. Other usage extensions are preserved. Missing details are omitted rather than reported as zero; input/output totals already include cached/reasoning tokens and are not adjusted.
 - `POST /responses` and `POST /v1/responses` forward the incoming OpenAI Responses request body to the Codex backend without converting it to chat completions or Ollama format. The upstream response body is also relayed as-is, including raw JSON and SSE streams.
 - On the pass-through Responses routes, if `reasoning.effort` is missing or empty, the proxy fills it with `xhigh` before forwarding the request.
 - Ollama-compatible requests accept an optional `think` parameter: `true`, `false`, `none`, `low`, `medium`, `high`, `xhigh`. `true` maps to `medium`, and `false` and `none` are treated the same.

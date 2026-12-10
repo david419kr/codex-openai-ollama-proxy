@@ -94,7 +94,8 @@ async def chat_completions(
                         emitted_chunks.append(chunk)
                         yield chunk
                 except Exception as exc:  # noqa: BLE001
-                    chunk = build_openai_error_sse(request.model, f"Proxy error: {exc}")
+                    LOGGER.warning("ChatGPT completion stream failed: %s", exc)
+                    chunk = build_openai_error_sse(exc)
                     emitted_chunks.append(chunk)
                     yield chunk
             finally:

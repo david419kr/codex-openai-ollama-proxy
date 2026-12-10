@@ -22,6 +22,15 @@ class EmptyBackendResponseError(ProxyError):
     """Raised when backend emits no text and no tool calls."""
 
 
+class BackendResponseError(ProxyError):
+    """A generation failure reported inside a successful HTTP response."""
+
+    def __init__(self, message: str, *, code: str, retryable: bool = False):
+        self.code = code
+        self.retryable = retryable
+        super().__init__(message)
+
+
 def status_code_for_error(exc: Exception) -> int:
     if isinstance(exc, BackendHTTPError):
         return exc.status_code
@@ -29,11 +38,26 @@ def status_code_for_error(exc: Exception) -> int:
         return 400
     if isinstance(exc, AuthenticationRefreshError):
         return 502
-    if isinstance(exc, EmptyBackendResponseError):
+    if isinstance(exc, (EmptyBackendResponseError, BackendResponseError)):
         return 502
     if isinstance(exc, ProxyError):
         return 500
     return 500
+
+
+def openai_error_payload(exc: Exception) -> dict[str, dict[str, str]]:
+    code = "internal_error"
+    if isinstance(exc, BackendResponseError):
+        code = exc.code
+    elif isinstance(exc, EmptyBackendResponseError):
+        code = "empty_backend_response"
+    return {
+        "error": {
+            "message": f"Proxy error: {exc}",
+            "type": "proxy_error",
+            "code": code,
+        }
+    }
 
 
 def openai_error_response(exc: Exception) -> JSONResponse:
@@ -42,13 +66,7 @@ def openai_error_response(exc: Exception) -> JSONResponse:
         headers={
             "Access-Control-Allow-Origin": "*",
         },
-        content={
-            "error": {
-                "message": f"Proxy error: {exc}",
-                "type": "proxy_error",
-                "code": "internal_error",
-            }
-        },
+        content=openai_error_payload(exc),
     )
 
 

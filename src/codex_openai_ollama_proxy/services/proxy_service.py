@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import json
-from contextlib import suppress
+import logging
+import random
+from contextlib import aclosing, suppress
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from datetime import UTC, datetime
 from typing import Any
@@ -12,12 +14,17 @@ import httpx
 
 from codex_openai_ollama_proxy.core.config import DEFAULT_SYSTEM_INSTRUCTIONS, Settings
 from codex_openai_ollama_proxy.core.debug_trace import log_debug_event
-from codex_openai_ollama_proxy.core.errors import EmptyBackendResponseError
+from codex_openai_ollama_proxy.core.errors import (
+    BackendHTTPError,
+    BackendResponseError,
+    EmptyBackendResponseError,
+)
 from codex_openai_ollama_proxy.schemas.backend import ResponsesApiRequest
 from codex_openai_ollama_proxy.schemas.events import (
     TextDeltaEvent,
     TextDoneEvent,
     ToolCallChunkEvent,
+    UsageEvent,
 )
 from codex_openai_ollama_proxy.schemas.ollama import OllamaChatRequest, OllamaGenerateRequest
 from codex_openai_ollama_proxy.schemas.openai import (
@@ -47,6 +54,9 @@ from codex_openai_ollama_proxy.services.tool_conversion import (
     convert_tool_choice,
 )
 
+LOGGER = logging.getLogger(__name__)
+BACKEND_MAX_ATTEMPTS = 3
+
 
 class ProxyService:
     def __init__(
@@ -67,8 +77,9 @@ class ProxyService:
         if not responses_req.input:
             raise ValueError("No non-system input message found (input is empty)")
 
-        response_text = await self._backend_client.send_responses_request(responses_req)
-        response_content, response_tool_calls, usage = parse_backend_sse_text(response_text)
+        response_content, response_tool_calls, usage = await self._request_backend_with_retry(
+            responses_req
+        )
 
         finish_reason = "stop" if not response_tool_calls else "tool_calls"
         return ChatCompletionsResponse(
@@ -106,46 +117,87 @@ class ProxyService:
         state = StreamState()
 
         async def iterator() -> AsyncIterator[str]:
-            disconnected = False
+            yield formatter.role_chunk()
+            async with aclosing(self._stream_backend_with_retry(responses_req, is_disconnected)) as events:
+                async for event in events:
+                    if event is HEARTBEAT_SENTINEL:
+                        yield formatter.heartbeat_chunk()
+                        continue
+                    emit = state.apply(event)
+                    if isinstance(event, (TextDeltaEvent, TextDoneEvent)) and emit:
+                        yield formatter.content_chunk(event.text)
+                    elif isinstance(event, ToolCallChunkEvent) and emit:
+                        yield formatter.tool_call_chunk(event)
+
             if is_disconnected is not None and await is_disconnected():
                 return
-            yield formatter.role_chunk()
-            lines = await self._backend_client.stream_responses_request(responses_req)
-            async for event in stream_events_with_idle_heartbeat(
-                stream_events_from_sse_lines(lines),
-                self._settings.stream_idle_heartbeat_seconds,
-            ):
-                if event is HEARTBEAT_SENTINEL:
-                    if is_disconnected is not None and await is_disconnected():
-                        disconnected = True
-                        await maybe_aclose_async_iterator(lines)
-                        break
-                    yield formatter.heartbeat_chunk()
-                    continue
-                if is_disconnected is not None and await is_disconnected():
-                    disconnected = True
-                    await maybe_aclose_async_iterator(lines)
-                    break
-                emit = state.apply(event)
-                if isinstance(event, TextDeltaEvent) and emit:
-                    yield formatter.content_chunk(event.text)
-                elif isinstance(event, TextDoneEvent) and emit:
-                    yield formatter.content_chunk(event.text)
-                elif isinstance(event, ToolCallChunkEvent) and emit:
-                    yield formatter.tool_call_chunk(event)
-
-            if disconnected:
-                return
-
-            if not state.has_any_output:
-                raise EmptyBackendResponseError(
-                    "Empty content and no tool calls returned from ChatGPT backend"
-                )
 
             yield formatter.final_chunk(state.finish_reason, state.usage)
             yield formatter.done_chunk()
 
         return iterator()
+
+    async def _request_backend_with_retry(
+        self, responses_req: ResponsesApiRequest
+    ) -> tuple[str, list[Any], Usage | None]:
+        for attempt in range(1, BACKEND_MAX_ATTEMPTS + 1):
+            try:
+                response_text = await self._backend_client.send_responses_request(responses_req)
+                return parse_backend_sse_text(response_text)
+            except Exception as exc:
+                if attempt == BACKEND_MAX_ATTEMPTS or not is_retryable_backend_error(exc):
+                    raise
+                await wait_before_backend_retry(exc, attempt)
+        raise AssertionError("Unreachable retry state")
+
+    async def _stream_backend_with_retry(
+        self,
+        responses_req: ResponsesApiRequest,
+        is_disconnected: Callable[[], Awaitable[bool]] | None,
+    ) -> AsyncIterator[Any]:
+        for attempt in range(1, BACKEND_MAX_ATTEMPTS + 1):
+            if is_disconnected is not None and await is_disconnected():
+                return
+            state = StreamState()
+            lines = None
+            retry_error: Exception
+            try:
+                lines = await self._backend_client.stream_responses_request(responses_req)
+                async with aclosing(stream_events_with_idle_heartbeat(
+                    stream_events_from_sse_lines(lines),
+                    self._settings.stream_idle_heartbeat_seconds,
+                )) as events:
+                    async for event in events:
+                        if is_disconnected is not None and await is_disconnected():
+                            return
+                        if event is HEARTBEAT_SENTINEL:
+                            yield event
+                            continue
+                        state.apply(event)
+                        # Failed attempts must not leak usage into a later attempt.
+                        if not isinstance(event, UsageEvent):
+                            yield event
+                if not state.has_any_output:
+                    raise EmptyBackendResponseError(
+                        "Empty content and no tool calls returned from ChatGPT backend"
+                    )
+                if state.usage is not None:
+                    yield UsageEvent(state.usage)
+                return
+            except Exception as exc:
+                if (
+                    state.has_any_output
+                    or attempt == BACKEND_MAX_ATTEMPTS
+                    or not is_retryable_backend_error(exc)
+                ):
+                    raise
+                retry_error = exc
+            finally:
+                if lines is not None:
+                    await maybe_aclose_async_iterator(lines)
+            if is_disconnected is not None and await is_disconnected():
+                return
+            await wait_before_backend_retry(retry_error, attempt)
 
     async def convert_chat_to_responses(
         self, chat_req: ChatCompletionsRequest
@@ -265,40 +317,19 @@ class ProxyService:
         state = StreamState()
 
         async def iterator() -> AsyncIterator[str]:
-            disconnected = False
+            async with aclosing(self._stream_backend_with_retry(responses_req, is_disconnected)) as events:
+                async for event in events:
+                    if event is HEARTBEAT_SENTINEL:
+                        yield formatter.heartbeat_chunk()
+                        continue
+                    emit = state.apply(event)
+                    if isinstance(event, (TextDeltaEvent, TextDoneEvent)) and emit:
+                        yield formatter.content_chunk(event.text)
+                    elif isinstance(event, ToolCallChunkEvent) and emit and mode == "chat":
+                        yield formatter.tool_call_snapshot_chunk(state.tool_calls)
+
             if is_disconnected is not None and await is_disconnected():
                 return
-            lines = await self._backend_client.stream_responses_request(responses_req)
-            async for event in stream_events_with_idle_heartbeat(
-                stream_events_from_sse_lines(lines),
-                self._settings.stream_idle_heartbeat_seconds,
-            ):
-                if event is HEARTBEAT_SENTINEL:
-                    if is_disconnected is not None and await is_disconnected():
-                        disconnected = True
-                        await maybe_aclose_async_iterator(lines)
-                        break
-                    yield formatter.heartbeat_chunk()
-                    continue
-                if is_disconnected is not None and await is_disconnected():
-                    disconnected = True
-                    await maybe_aclose_async_iterator(lines)
-                    break
-                emit = state.apply(event)
-                if isinstance(event, TextDeltaEvent) and emit:
-                    yield formatter.content_chunk(event.text)
-                elif isinstance(event, TextDoneEvent) and emit:
-                    yield formatter.content_chunk(event.text)
-                elif isinstance(event, ToolCallChunkEvent) and emit and mode == "chat":
-                    yield formatter.tool_call_snapshot_chunk(state.tool_calls)
-
-            if disconnected:
-                return
-
-            if not state.has_any_output:
-                raise EmptyBackendResponseError(
-                    "Empty content and no tool calls returned from ChatGPT backend"
-                )
 
             if mode == "chat" and state.tool_calls:
                 yield formatter.tool_calls_chunk(state.tool_calls)
@@ -362,6 +393,25 @@ class ProxyService:
 
 def normalize_ollama_model(model: str) -> str:
     return model[:-7] if model.endswith(":latest") else model
+
+
+def is_retryable_backend_error(exc: Exception) -> bool:
+    if isinstance(exc, EmptyBackendResponseError):
+        return True
+    if isinstance(exc, BackendResponseError):
+        return exc.retryable
+    if isinstance(exc, BackendHTTPError):
+        return exc.status_code in {408, 429, 500, 502, 503, 504}
+    return isinstance(exc, (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError))
+
+
+async def wait_before_backend_retry(exc: Exception, attempt: int) -> None:
+    delay = 2 ** (attempt - 1) + random.uniform(0, 0.25)
+    LOGGER.warning(
+        "Retrying ChatGPT backend request (attempt %d/%d in %.2fs): %s",
+        attempt + 1, BACKEND_MAX_ATTEMPTS, delay, exc,
+    )
+    await asyncio.sleep(delay)
 
 
 def has_non_system_message(messages: list[ChatMessage]) -> bool:
@@ -441,8 +491,9 @@ async def stream_events_with_idle_heartbeat(
     interval_seconds: float,
 ) -> AsyncIterator[Any]:
     if interval_seconds <= 0:
-        async for event in events:
-            yield event
+        async with aclosing(events):
+            async for event in events:
+                yield event
         return
 
     pending: asyncio.Task[Any] | None = asyncio.create_task(anext(events))
@@ -465,3 +516,4 @@ async def stream_events_with_idle_heartbeat(
             pending.cancel()
             with suppress(asyncio.CancelledError):
                 await pending
+        await maybe_aclose_async_iterator(events)

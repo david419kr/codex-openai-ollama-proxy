@@ -4,6 +4,7 @@ import json
 from datetime import UTC, datetime
 from uuid import uuid4
 
+from codex_openai_ollama_proxy.core.errors import openai_error_payload
 from codex_openai_ollama_proxy.schemas.events import ToolCallChunkEvent
 from codex_openai_ollama_proxy.schemas.openai import ChatCompletionsResponse, ChatToolCall
 from codex_openai_ollama_proxy.schemas.usage import Usage
@@ -244,14 +245,10 @@ def build_openai_sse_from_response(response: ChatCompletionsResponse) -> str:
     )
 
 
-def build_openai_error_sse(model: str, message: str) -> str:
-    return build_openai_sse_response(
-        model=model,
-        message=message,
-        tool_calls=None,
-        finish_reason="stop",
-        usage=None,
-    )
+def build_openai_error_sse(exc: Exception) -> str:
+    # SDKs recognize a top-level error object. Never emit a successful finish or
+    # [DONE] after a failure, including failures after partial output.
+    return f"data: {json.dumps(openai_error_payload(exc), separators=(',', ':'))}\n\n"
 
 
 def build_ollama_chat_ndjson(response: ChatCompletionsResponse) -> str:

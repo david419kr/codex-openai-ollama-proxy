@@ -318,7 +318,9 @@ def test_openai_streaming_backend_error_maps_to_sse_error(tmp_path: Path) -> Non
     assert response.status_code == 200
     assert "Proxy error:" in response.text
     assert "backend exploded" in response.text
-    assert "data: [DONE]" in response.text
+    assert '"error":{' in response.text
+    assert '"finish_reason":"stop"' not in response.text
+    assert "data: [DONE]" not in response.text
 
 
 def test_debug_logging_writes_trace_file_for_backend_endpoint(tmp_path: Path) -> None:

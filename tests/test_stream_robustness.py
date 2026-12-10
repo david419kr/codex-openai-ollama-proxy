@@ -103,6 +103,106 @@ class SlowFakeBackendClient(FakeBackendClient):
         return iterator()
 
 
+class RetryTrackingBackendClient(FakeBackendClient):
+    def __init__(self) -> None:
+        super().__init__([])
+        self.attempts = 0
+        self.closed_attempts: list[int] = []
+
+    async def stream_responses_request(self, responses_req):
+        self.attempts += 1
+        attempt = self.attempts
+
+        async def iterator():
+            try:
+                if attempt == 1:
+                    yield 'data: {"type":"response.failed","response":{"error":{"code":"server_error","message":"temporary failure"}}}'
+                else:
+                    yield 'data: {"type":"response.output_text.delta","delta":"Recovered"}'
+                    yield 'data: {"type":"response.completed","response":{"status":"completed"}}'
+            finally:
+                self.closed_attempts.append(attempt)
+
+        return iterator()
+
+
+@pytest.mark.asyncio
+async def test_retry_closes_failed_upstream_before_backoff(tmp_path: Path, monkeypatch) -> None:
+    settings = build_settings(tmp_path / "auth.json")
+    backend_client = RetryTrackingBackendClient()
+    service = ProxyService(settings, backend_client, ModelCatalogService(settings, backend_client))
+
+    async def retry_wait(exc, attempt):
+        assert backend_client.closed_attempts == [1]
+
+    monkeypatch.setattr("codex_openai_ollama_proxy.services.proxy_service.wait_before_backend_retry", retry_wait)
+    request = ChatCompletionsRequest(model="gpt-5.4", messages=[ChatMessage(role="user", content="hello")], stream=True)
+    chunks = [chunk async for chunk in await service.stream_chat_completions(request)]
+    assert backend_client.attempts == 2
+    assert backend_client.closed_attempts == [1, 2]
+    assert any('"content":"Recovered"' in chunk for chunk in chunks)
+    assert any("data: [DONE]" in chunk for chunk in chunks)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_disconnect_or_cancellation_during_backoff_stops_retry(tmp_path: Path, monkeypatch, cancel) -> None:
+    settings = build_settings(tmp_path / "auth.json")
+    backend_client = RetryTrackingBackendClient()
+    service = ProxyService(settings, backend_client, ModelCatalogService(settings, backend_client))
+    backoff_started = asyncio.Event()
+    disconnected = False
+
+    async def is_disconnected():
+        return disconnected
+
+    async def retry_wait(exc, attempt):
+        nonlocal disconnected
+        backoff_started.set()
+        if cancel:
+            await asyncio.Event().wait()
+        else:
+            disconnected = True
+
+    monkeypatch.setattr("codex_openai_ollama_proxy.services.proxy_service.wait_before_backend_retry", retry_wait)
+    request = ChatCompletionsRequest(model="gpt-5.4", messages=[ChatMessage(role="user", content="hello")], stream=True)
+    chunks = []
+
+    async def consume():
+        async for chunk in await service.stream_chat_completions(request, is_disconnected=is_disconnected):
+            chunks.append(chunk)
+
+    task = asyncio.create_task(consume())
+    await asyncio.wait_for(backoff_started.wait(), timeout=1)
+    if cancel:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    else:
+        await asyncio.wait_for(task, timeout=1)
+    assert backend_client.attempts == 1
+    assert backend_client.closed_attempts == [1]
+    assert not any("data: [DONE]" in chunk for chunk in chunks)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("heartbeat_interval", [0, 0.01])
+async def test_closing_client_stream_closes_upstream(tmp_path: Path, heartbeat_interval) -> None:
+    settings = build_settings(tmp_path / "auth.json")
+    settings.stream_idle_heartbeat_seconds = heartbeat_interval
+    backend_client = FakeBackendClient([
+        'data: {"type":"response.output_text.delta","delta":"Hel"}',
+        'data: {"type":"response.output_text.delta","delta":"lo"}',
+    ])
+    service = ProxyService(settings, backend_client, ModelCatalogService(settings, backend_client))
+    request = ChatCompletionsRequest(model="gpt-5.4", messages=[ChatMessage(role="user", content="hello")], stream=True)
+    stream = await service.stream_chat_completions(request)
+    await anext(stream)  # Role only.
+    await anext(stream)  # First text, with the upstream still open.
+    await stream.aclose()
+    assert backend_client.closed is True
+
+
 @pytest.mark.asyncio
 async def test_disconnect_stops_stream_and_closes_upstream(tmp_path: Path) -> None:
     settings = build_settings(tmp_path / "auth.json")

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
@@ -18,6 +20,7 @@ from codex_openai_ollama_proxy.services.streaming_formatter import build_ollama_
 from codex_openai_ollama_proxy.services.tool_conversion import convert_chat_tool_calls_to_ollama
 
 router = APIRouter(tags=["ollama"])
+LOGGER = logging.getLogger(__name__)
 
 
 @router.get("/api/tags")
@@ -71,6 +74,7 @@ async def ollama_chat(
                         emitted_chunks.append(chunk)
                         yield chunk
                 except Exception as exc:  # noqa: BLE001
+                    LOGGER.warning("Ollama chat stream failed: %s", exc)
                     chunk = build_ollama_error_ndjson(f"proxy error: {exc}")
                     emitted_chunks.append(chunk)
                     yield chunk
@@ -152,6 +156,7 @@ async def ollama_generate(
                         emitted_chunks.append(chunk)
                         yield chunk
                 except Exception as exc:  # noqa: BLE001
+                    LOGGER.warning("Ollama generate stream failed: %s", exc)
                     chunk = build_ollama_error_ndjson(f"proxy error: {exc}")
                     emitted_chunks.append(chunk)
                     yield chunk

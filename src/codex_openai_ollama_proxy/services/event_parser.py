@@ -6,7 +6,7 @@ import json
 from typing import Any
 from uuid import uuid4
 
-from codex_openai_ollama_proxy.core.errors import EmptyBackendResponseError
+from codex_openai_ollama_proxy.core.errors import BackendResponseError, EmptyBackendResponseError
 from codex_openai_ollama_proxy.schemas.events import (
     StreamEvent,
     TextDeltaEvent,
@@ -32,6 +32,7 @@ class BackendEventParser:
     def __init__(self) -> None:
         self._function_calls: dict[str, FunctionCallState] = {}
         self._next_tool_index = 0
+        self._completed = False
 
     def parse_event(self, event: dict[str, Any]) -> list[StreamEvent]:
         parsed_events: list[StreamEvent] = []
@@ -41,6 +42,23 @@ class BackendEventParser:
             parsed_events.append(UsageEvent(parsed_usage))
 
         event_type = event.get("type")
+        response = event.get("response")
+        response = response if isinstance(response, dict) else {}
+        status = response.get("status")
+        if (
+            event_type in {"error", "response.failed", "response.incomplete", "response.cancelled"}
+            or status in {"failed", "incomplete", "cancelled"}
+            or event.get("error")
+            or response.get("error")
+        ):
+            raise backend_error_from_event(event, response)
+        if event_type == "response.completed":
+            if status not in {None, "completed"}:
+                raise BackendResponseError(
+                    f"ChatGPT backend completed event has unexpected status: {status}",
+                    code="invalid_backend_status",
+                )
+            self._completed = True
         if event_type == "response.output_text.delta":
             delta = event.get("delta")
             if isinstance(delta, str):
@@ -84,6 +102,14 @@ class BackendEventParser:
                         parsed_events.append(TextDoneEvent("".join(text_parts)))
 
         return parsed_events
+
+    def finish(self) -> None:
+        if not self._completed:
+            raise BackendResponseError(
+                "ChatGPT backend stream ended without response.completed",
+                code="incomplete_backend_stream",
+                retryable=True,
+            )
 
     def _parse_function_call_added(self, item: dict[str, Any]) -> ToolCallChunkEvent | None:
         if item.get("type") != "function_call":
@@ -180,6 +206,30 @@ class BackendEventParser:
         )
 
 
+def backend_error_from_event(event: dict[str, Any], response: dict[str, Any]) -> BackendResponseError:
+    event_type = event.get("type", "error")
+    error = event.get("error") or response.get("error")
+    details = response.get("incomplete_details")
+    details = details if isinstance(details, dict) else {}
+    error_obj = error if isinstance(error, dict) else {}
+    code = str(
+        error_obj.get("code") or event.get("code") or details.get("reason")
+        or error_obj.get("type") or response.get("status") or event_type
+    )
+    message = error_obj.get("message") or event.get("message")
+    if not message:
+        message = error if isinstance(error, str) else details.get("reason") or code
+    retryable = code in {
+        "server_error", "internal_error", "overloaded", "rate_limit_exceeded",
+        "too_many_requests", "failed", "response.failed",
+    }
+    return BackendResponseError(
+        f"ChatGPT backend {event_type} ({code}): {message}",
+        code=code,
+        retryable=retryable,
+    )
+
+
 def iter_events_from_sse_lines(lines: Iterable[str]) -> list[StreamEvent]:
     parser = BackendEventParser()
     events: list[StreamEvent] = []
@@ -195,6 +245,7 @@ def iter_events_from_sse_lines(lines: Iterable[str]) -> list[StreamEvent]:
             continue
         if isinstance(payload, dict):
             events.extend(parser.parse_event(payload))
+    parser.finish()
     return events
 
 
@@ -214,6 +265,7 @@ async def stream_events_from_sse_lines(lines: AsyncIterator[str]) -> AsyncIterat
             continue
         for event in parser.parse_event(payload):
             yield event
+    parser.finish()
 
 
 def parse_backend_sse_text(
