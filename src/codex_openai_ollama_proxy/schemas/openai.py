@@ -39,6 +39,7 @@ class ChatCompletionsRequest(BaseModel):
     tools: list[Any] | None = None
     tool_choice: Any | None = None
     reasoning: Any | None = None
+    access_programs: dict[str, Any] | None = None
     reasoning_effort: str | None = Field(
         default=None,
         validation_alias=AliasChoices("reasoning_effort", "reasoningEffort"),

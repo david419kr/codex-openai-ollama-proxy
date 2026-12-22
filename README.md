@@ -291,3 +291,9 @@ uv run --extra dev pytest
 - On the pass-through Responses routes, if `reasoning.effort` is missing or empty, the proxy fills it with `xhigh` before forwarding the request.
 - Ollama-compatible requests accept an optional `think` parameter: `true`, `false`, `none`, `low`, `medium`, `high`, `xhigh`. `true` maps to `medium`, and `false` and `none` are treated the same.
 - `temperature` is guaranteed only for `gpt-5.4` base-model requests when effective reasoning is `none`. Other dynamically discovered models currently follow the same general rule on a best-effort basis, but that behavior is not guaranteed.
+
+### Daybreak model aliases
+
+The proxy reads `available_access_programs` from the authenticated Codex model catalog and exposes `-daybreak` aliases only when Daybreak is available to the current account and model. For example, `gpt-6.1-sol-daybreak` selects `gpt-6.1-sol` with the advertised Daybreak program (usually `access_programs.cyber: daybreak_blue`). Reasoning variants such as `gpt-6.1-sol-high-daybreak` also work.
+
+Aliases are listed in `/v1/models` and `/api/tags`, and work with Chat Completions, Responses, and Ollama chat/generate routes, with or without streaming. Explicit `access_programs.cyber` overrides the alias default on OpenAI routes. Plain model names retain their defaults. Unsupported Daybreak aliases fail before generation; model and account permissions remain enforced upstream. Catalog refreshes update alias availability; cold-start fallback models never advertise unverified Daybreak support.

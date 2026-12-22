@@ -31,6 +31,7 @@ class BackendClient:
         client: httpx.AsyncClient | None = None,
     ) -> None:
         self._settings = settings
+        self.daybreak_programs: dict[str, str] = {}
         self._auth_store = auth_store
         self._owns_client = client is None
         self._client = client or httpx.AsyncClient(
@@ -203,6 +204,22 @@ class BackendClient:
 
         if not slugs:
             raise BackendHTTPError(response.status_code, "Empty model catalog response")
+
+        daybreak_programs = {}
+        for model in models:
+            if not isinstance(model, dict) or model.get("slug") not in seen:
+                continue
+            access = model.get("available_access_programs")
+            if not isinstance(access, dict) or access.get("daybreak_availability") != "available":
+                continue
+            programs = access.get("cyber")
+            if not isinstance(programs, list):
+                continue
+            for program in ("daybreak_blue", "daybreak_red"):
+                if program in programs:
+                    daybreak_programs[model["slug"]] = program
+                    break
+        self.daybreak_programs = daybreak_programs
 
         log_debug_event(
             "backend_model_catalog_response",

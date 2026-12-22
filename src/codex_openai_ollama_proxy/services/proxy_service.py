@@ -212,7 +212,7 @@ class ProxyService:
             base_models,
         )
         temperature = resolve_temperature(
-            chat_req.model,
+            chat_req.model.removesuffix("-daybreak"),
             backend_model,
             reasoning,
             chat_req.temperature,
@@ -224,6 +224,9 @@ class ProxyService:
             default_instructions=DEFAULT_SYSTEM_INSTRUCTIONS,
         )
 
+        access_programs = await self._daybreak_access_programs(
+            chat_req.model, backend_model, chat_req.access_programs,
+        )
         responses_request = ResponsesApiRequest(
             model=backend_model,
             instructions=instructions,
@@ -233,6 +236,7 @@ class ProxyService:
             parallel_tool_calls=False,
             temperature=temperature,
             reasoning=reasoning,
+            access_programs=access_programs,
             store=False,
             stream=True,
             include=[],
@@ -240,11 +244,38 @@ class ProxyService:
         log_debug_event("transformed_backend_request", payload=responses_request)
         return responses_request
 
+    async def _daybreak_access_programs(
+        self, request_model: str, backend_model: str, access_programs: dict[str, Any] | None,
+    ) -> dict[str, Any] | None:
+        if not request_model.endswith("-daybreak"):
+            return access_programs
+        program = await self._model_catalog.get_daybreak_program(backend_model)
+        access = dict(access_programs or {})
+        access.setdefault("cyber", program)
+        return access
+
     async def open_responses_passthrough(
         self,
         request_body: bytes,
         incoming_headers: Mapping[str, str] | None = None,
     ) -> httpx.Response:
+        try:
+            payload = json.loads(request_body)
+        except (ValueError, UnicodeDecodeError):
+            payload = None
+        if isinstance(payload, dict) and isinstance(payload.get("model"), str) and payload["model"].endswith("-daybreak"):
+            request_model = payload["model"]
+            base_models = await self._model_catalog.get_base_models_for_request(request_model)
+            backend_model, reasoning = resolve_model_and_reasoning(
+                request_model, payload.get("reasoning"), None, base_models,
+            )
+            payload["access_programs"] = await self._daybreak_access_programs(
+                request_model, backend_model, payload.get("access_programs"),
+            )
+            payload["model"] = backend_model
+            if reasoning is not None:
+                payload["reasoning"] = reasoning
+            request_body = json.dumps(payload).encode("utf-8")
         request_body = apply_default_reasoning_effort_to_responses_body(
             request_body,
             default_effort="xhigh",

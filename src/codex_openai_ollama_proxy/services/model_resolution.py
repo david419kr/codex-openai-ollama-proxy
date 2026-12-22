@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from typing import Any
 
 MODEL_CODEX = "gpt-5.3-codex"
@@ -82,6 +82,12 @@ def resolve_model_alias(
         if model == base_model:
             return base_model, None
 
+    requested_model = model
+    model = model.removesuffix("-daybreak")
+    for base_model in ordered_base_models:
+        if model == base_model:
+            return base_model, None
+
     for base_model in ordered_base_models:
         prefix = f"{base_model}-"
         if model.startswith(prefix):
@@ -90,7 +96,7 @@ def resolve_model_alias(
             if normalized is not None:
                 return base_model, normalized
 
-    return model, None
+    return requested_model, None
 
 
 def is_known_model(model: str, base_models: Sequence[str] | None = None) -> bool:
@@ -153,9 +159,14 @@ def resolve_temperature(
     return temperature
 
 
-def exposed_model_list(base_models: Sequence[str] | None = None) -> list[str]:
+def exposed_model_list(
+    base_models: Sequence[str] | None = None,
+    daybreak_models: Collection[str] = (),
+) -> list[str]:
     models: list[str] = []
     for base_model in normalize_base_models(base_models):
-        models.append(base_model)
-        models.extend(f"{base_model}-{effort}" for effort in REASONING_EFFORTS)
+        variants = [base_model, *(f"{base_model}-{effort}" for effort in REASONING_EFFORTS)]
+        models.extend(variants)
+        if base_model in daybreak_models:
+            models.extend(f"{variant}-daybreak" for variant in variants)
     return models

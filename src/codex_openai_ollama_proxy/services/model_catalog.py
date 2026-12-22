@@ -31,6 +31,7 @@ class ModelCatalogService:
         self._time_fn = time_fn or time.monotonic
         self._fallback_base_models = list(fallback_base_models)
         self._cached_base_models: list[str] | None = None
+        self._daybreak_programs: dict[str, str] = {}
         self._cache_expires_at = 0.0
         self._lock = asyncio.Lock()
 
@@ -56,7 +57,14 @@ class ModelCatalogService:
 
     async def get_exposed_models(self) -> list[str]:
         base_models = await self.get_base_models()
-        return exposed_model_list(base_models)
+        return exposed_model_list(base_models, self._daybreak_programs)
+
+    async def get_daybreak_program(self, base_model: str) -> str:
+        await self.get_base_models()
+        program = self._daybreak_programs.get(base_model)
+        if program is None:
+            raise ValueError(f"Daybreak is not available for model: {base_model}")
+        return program
 
     async def _refresh_or_fallback_locked(self) -> list[str]:
         try:
@@ -89,6 +97,7 @@ class ModelCatalogService:
             )
             return list(self._fallback_base_models)
 
+        self._daybreak_programs = dict(getattr(self._backend_client, "daybreak_programs", {}))
         self._cached_base_models = base_models
         self._cache_expires_at = self._time_fn() + self._settings.model_catalog_ttl_seconds
         log_debug_event(
